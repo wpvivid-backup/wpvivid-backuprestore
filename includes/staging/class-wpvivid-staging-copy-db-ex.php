@@ -1152,7 +1152,11 @@ class WPvivid_Staging_Copy_DB
 
     public function replace_row_data($old_data)
     {
-        $unserialize_data = @unserialize($old_data, array('allowed_classes' => false));
+        // Decide "serialized" the way WordPress does when it reads the value back
+        // (maybe_unserialize() uses is_serialized()). PHP's unserialize() also accepts
+        // trailing bytes and the "S:" type, so a plain string such as "a:0:{}x" would
+        // otherwise be rewritten as an array.
+        $unserialize_data = is_serialized($old_data) ? @unserialize($old_data, array('allowed_classes' => false)) : false;
         if($unserialize_data===false)
         {
             $old_data=$this->replace_string_v2($old_data);
@@ -1176,7 +1180,10 @@ class WPvivid_Staging_Copy_DB
         {
             if (!$this->is_safe_serialized_value($serialize_data))
             {
-                return $data;
+                // Keep the value as it is, but in the same form the caller expects: a frame
+                // entered with $serialized=true must hand back a serialized string, or the
+                // copy loses one serialization layer.
+                return $serialized ? serialize($data) : $data;
             }
             $data=$this->replace_serialize_data($serialize_data,true);
         }
