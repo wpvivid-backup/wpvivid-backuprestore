@@ -35,13 +35,7 @@ class WPvivid_Restore_2
 
     public function init_restore_task()
     {
-        check_ajax_referer( 'wpvivid_ajax', 'nonce' );
-        $check=current_user_can('manage_options');
-        $check=apply_filters('wpvivid_ajax_check_security',$check);
-        if(!$check)
-        {
-            die();
-        }
+        $this->authorize_restore_request('init_restore_task');
 
         if(!isset($_POST['backup_id'])||empty($_POST['backup_id'])||!is_string($_POST['backup_id']))
         {
@@ -71,6 +65,11 @@ class WPvivid_Restore_2
         $restore_options['restore_detail_options']=array();
 
         $ret=$this->create_restore_task($backup_id,$restore_options,$restore_version);
+        if($ret['result']!=='success')
+        {
+            echo wp_json_encode($ret);
+            die();
+        }
 
         $this->write_litespeed_rule();
         $this->deactivate_plugins();
@@ -104,6 +103,12 @@ class WPvivid_Restore_2
         $save_template = get_option( 'wpvivid_save_theme_template', '' );
         $save_stylesheet = get_option( 'wpvivid_save_theme_stylesheet', '' );
         $save_theme = get_option( 'wpvivid_save_current_theme', '' );
+
+        if(!is_string($save_stylesheet) || trim($save_stylesheet)===''
+            || !is_string($save_template) || trim($save_template)==='')
+        {
+            return;
+        }
 
         $themes_path = get_theme_root();
         if(file_exists($themes_path . DIRECTORY_SEPARATOR . $save_stylesheet))
@@ -275,6 +280,10 @@ class WPvivid_Restore_2
 
             $sub_tasks[]=$task;
         }
+        if(empty($sub_tasks))
+        {
+            return array('result'=>'failed','error'=>'No restore items selected.');
+        }
         usort($sub_tasks, function ($a, $b)
         {
             if ($a['priority'] == $b['priority'])
@@ -300,7 +309,15 @@ class WPvivid_Restore_2
         $restore_task['last_log']='Init restore task completed.';
         $this->log->WriteLog($restore_task['last_log'],'notice');
         $restore_task['status']='ready';
-        update_option('wpvivid_restore_task',$restore_task,'no');
+        // Only the authorized start response carries the plaintext token.
+        $token=wp_generate_password(64, false, false);
+        $restore_task['free_token_hash']=hash('sha256', $token);
+        if(!update_option('wpvivid_restore_task',$restore_task,'no'))
+        {
+            return array('result'=>'failed','error'=>'Could not save restore task.');
+        }
+        $ret['restore_token']=$token;
+        unset($restore_task['free_token_hash']);
         $ret['result']='success';
         $ret['reset_plugin']=$b_reset_plugin;
         $ret['task']=$restore_task;
@@ -601,14 +618,87 @@ class WPvivid_Restore_2
         die();
     }
 
+    private function authorize_restore_request($operation)
+    {
+        // Only a logged-in user with backup privileges may start a restore.
+        if($operation==='init_restore_task')
+        {
+            if(!is_user_logged_in())
+            {
+                wp_send_json_error('Restore request denied.',403);
+            }
+            check_ajax_referer('wpvivid_ajax', 'nonce');
+            if(!apply_filters('wpvivid_ajax_check_security', current_user_can('manage_options')))
+            {
+                wp_send_json_error('Restore request denied.',403);
+            }
+            return;
+        }
+
+        // Database replacement can invalidate the initiating admin session.
+        // Require the per-task secret on both authenticated and nopriv hooks.
+        if(is_user_logged_in())
+        {
+            check_ajax_referer('wpvivid_ajax', 'nonce');
+            if(!current_user_can('manage_options'))
+            {
+                wp_send_json_error('Restore request denied.',403);
+            }
+        }
+        $task=get_option('wpvivid_restore_task',array());
+        if(!$this->valid_restore_request($task, $operation))
+        {
+            wp_send_json_error('Restore request denied.',403);
+        }
+    }
+
+    private function valid_restore_request($task, $operation)
+    {
+        if(!isset($_POST['restore_token']) || !is_string($_POST['restore_token'])
+            || strlen($_POST['restore_token'])!==64 || !is_array($task)
+            || empty($task['free_token_hash']) || !is_string($task['free_token_hash'])
+            || !hash_equals($task['free_token_hash'], hash('sha256', $_POST['restore_token']))
+            || empty($task['backup_id']) || empty($task['log']) || !is_string($task['log'])
+            || trim($task['log'])==='' || empty($task['sub_tasks']) || !is_array($task['sub_tasks'])
+            || empty($task['update_time']) || !is_numeric($task['update_time'])
+            || !isset($task['status'],$task['do_sub_task'],$task['restore_timeout_count'])
+            || !in_array($task['status'],array('ready','doing sub task','sub task finished','error'),true))
+        {
+            return false;
+        }
+        $finished=true;
+        foreach($task['sub_tasks'] as $sub_task)
+        {
+            if(!isset($sub_task['type'],$sub_task['finished']))
+            {
+                return false;
+            }
+            if($sub_task['finished']!=1)
+            {
+                $finished=false;
+            }
+        }
+
+        // Progress also reports a failure when the retry limit is exhausted.
+        $failed=$task['status']==='error' || $task['restore_timeout_count']>6;
+        switch($operation)
+        {
+            case 'get_restore_progress':
+                return true;
+            case 'restore_failed':
+                return $failed;
+            case 'finish_restore':
+                return !$failed && $finished;
+            case 'do_restore':
+                return !$failed && !$finished;
+            default:
+                return false;
+        }
+    }
+
     public function do_restore()
     {
-        check_ajax_referer( 'wpvivid_ajax', 'nonce' );
-        $check=current_user_can('manage_options');
-        if(!$check)
-        {
-            die();
-        }
+        $this->authorize_restore_request('do_restore');
         ini_set('display_errors', false);
         error_reporting(-1);
         register_shutdown_function(array($this,'deal_restore_shutdown_error'));
@@ -942,24 +1032,23 @@ class WPvivid_Restore_2
 
     public function get_restore_progress()
     {
-        check_ajax_referer( 'wpvivid_ajax', 'nonce' );
-        $check=current_user_can('manage_options');
-        if(!$check)
-        {
-            die();
-        }
+        $this->authorize_restore_request('get_restore_progress');
         $restore_task=get_option('wpvivid_restore_task',array());
 
         if($this->check_restore_task()==false)
         {
             $ret['result']='failed';
             $ret['error']='restore task has error';
-            $ret['test']=$restore_task;
+            if($restore_task['status']!=='error')
+            {
+                $restore_task['status']='error';
+                $restore_task['error']=$ret['error'];
+                update_option('wpvivid_restore_task',$restore_task,'no');
+            }
             echo wp_json_encode($ret);
             die();
         }
 
-        $ret['test']=$restore_task;
         if($restore_task['status']=='error')
         {
             $ret['result']='failed';
@@ -1301,12 +1390,7 @@ class WPvivid_Restore_2
 
     public function finish_restore()
     {
-        check_ajax_referer( 'wpvivid_ajax', 'nonce' );
-        $check=current_user_can('manage_options');
-        if(!$check)
-        {
-            die();
-        }
+        $this->authorize_restore_request('finish_restore');
         register_shutdown_function(array($this,'deal_restore_finish_shutdown_error'));
         ini_set('display_errors', 0);
 
@@ -1538,12 +1622,7 @@ class WPvivid_Restore_2
 
     public function restore_failed()
     {
-        check_ajax_referer( 'wpvivid_ajax', 'nonce' );
-        $check=current_user_can('manage_options');
-        if(!$check)
-        {
-            die();
-        }
+        $this->authorize_restore_request('restore_failed');
         register_shutdown_function(array($this,'deal_restore_finish_shutdown_error'));
 
         //echo '<p style="font-size:1.5em;"><span>Please adjust the advanced settings before restoring and retry.</span></p>';
@@ -1555,6 +1634,8 @@ class WPvivid_Restore_2
             @wp_delete_file(WPMU_PLUGIN_DIR.'/a-wpvivid-restore-mu-plugin-check.php');
         }
         $plugins= get_option( 'wpvivid_save_active_plugins', array() );
+
+        $this->check_active_theme();
 
         $this->delete_temp_tables();
         $this->delete_temp_files();

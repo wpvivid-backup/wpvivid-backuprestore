@@ -728,62 +728,23 @@ class WPvivid_Staging_Free
             }
             else
             {
-                $this->wpvivid_logout_redirect();
+                wp_logout();
             }
         }
-        if( !isset( $_POST['log'] ) || !isset( $_POST['pwd'] ) )
+        // Leave all authentication and cookie handling to WordPress.
+        $redirect_to = home_url('/');
+        if(isset($_SERVER['REQUEST_METHOD'], $_SERVER['REQUEST_URI']) && 'GET' === $_SERVER['REQUEST_METHOD'])
         {
-
-        }
-        else
-        {
-            $user_data = get_user_by( 'login', sanitize_user($_POST['log']) );
-            if( !$user_data )
+            $uri = wp_unslash($_SERVER['REQUEST_URI']);
+            if(0 === strpos($uri, '/') && 0 !== strpos($uri, '//'))
             {
-                $user_data = get_user_by( 'email', sanitize_email($_POST['log']) );
-                $log=sanitize_email($_POST['log']);
-            }
-            else
-            {
-                $log=sanitize_user($_POST['log']);
-            }
-
-            if( $user_data )
-            {
-                if( wp_check_password( $_POST['pwd'], $user_data->user_pass, $user_data->ID ) )
-                {
-
-                    $rememberme = isset( $_POST['rememberme'] ) ? true : false;
-
-                    wp_set_auth_cookie( $user_data->ID, $rememberme );
-                    wp_set_current_user( $user_data->ID, $log );
-                    do_action( 'wp_login', $log, get_userdata( $user_data->ID ) );
-
-                    $redirect_to = get_site_url() . '/wp-admin/';
-
-                    if( !empty( $_POST['redirect_to'] ) )
-                    {
-                        $url=sanitize_url($_POST['redirect_to']);
-                        $redirectTo = wp_safe_redirect($url);
-                    }
-
-                    header( 'Location:' . $redirectTo );
-                }
+                $redirect_to = wp_validate_redirect($uri, $redirect_to);
             }
         }
 
-        require_once( ABSPATH . 'wp-login.php' );
-
-        ?>
-        <script>
-            jQuery(document).ready(function ()
-            {
-                jQuery('#loginform').prop('action', '');
-            });
-        </script>
-        <?php
-
-        die();
+        nocache_headers();
+        wp_safe_redirect(wp_login_url($redirect_to), 303);
+        exit;
     }
 
     public function wpvivid_get_staging_database_object($use_additional_db, $db_user, $db_pass, $db_name, $db_host){
@@ -797,7 +758,7 @@ class WPvivid_Staging_Free
     }
 
     /** Delete only server-registered staging resources; keep the task on any failure. */
-    public function _delete_site($site_id, $unfinished = false, $cancel_only = false)
+    public function _delete_site($site_id, $unfinished = false, $cancel_only = false, $from_site_list = false)
     {
         $lock = false;
         try
@@ -806,9 +767,16 @@ class WPvivid_Staging_Free
             $lock = $this->acquire_staging_lock($site_id);
             if ($lock === false) throw new Exception('The staging task is still running. Please retry cleanup.');
             $task->get_task();
+            $status = $task->task['status']['str'];
+            $discard_creation = $from_site_list && $status !== 'completed' &&
+                empty($task->task['site']) && !$task->is_restore() && !$task->is_copy();
+            if ($discard_creation)
+            {
+                $unfinished = true;
+            }
             if ($cancel_only && $task->task['status']['str'] !== 'cancel')
                 throw new Exception('Only a cancelled staging task can be cleaned by this endpoint.');
-            if (in_array($task->task['status']['str'], array('ready', 'running'), true))
+            if (!$discard_creation && in_array($status, array('ready', 'running'), true))
                 throw new Exception('The staging task must stop before it can be deleted.');
             if ($unfinished && ($task->is_restore() || $task->is_copy()))
             {
@@ -879,6 +847,17 @@ class WPvivid_Staging_Free
                 $live_tables = $wpdb->tables('all', true);
                 if (array_intersect($candidates, array_values($live_tables)))
                     throw new Exception('Cleanup would affect a live database table.');
+            }
+
+            // Stop queued requests from continuing a creation if cleanup only partially succeeds.
+            if ($discard_creation && $status !== 'cancel')
+            {
+                $task->task['status']['str'] = 'cancel';
+                $task->task['status']['error'] = 'Task cancelled.';
+                $task->update_task();
+                $saved = $task->get_task();
+                if (!isset($saved['status']['str']) || $saved['status']['str'] !== 'cancel')
+                    throw new Exception('Failed to stop the staging task before cleanup.');
             }
 
             // All path, connection and table checks above complete before the first deletion.
@@ -1963,6 +1942,27 @@ class WPvivid_Staging_Free
                 $task->task['cleanup']['tables'][] = $name;
         }
         $task->update_task();
+    }
+
+    /**
+     * Update a stalled task only while no worker or cleanup request holds its lock.
+     * @throws \Exception
+     */
+    public function check_staging_task_timeout($task_id)
+    {
+        $lock = $this->acquire_staging_lock($task_id);
+        if ($lock === false) return false;
+        try
+        {
+            $task = $this->get_staging_task($task_id);
+            if (!in_array($task->get_status(), array('running', 'no_reponse'), true))
+                return false;
+            return $task->check_timeout();
+        }
+        finally
+        {
+            $this->release_staging_lock($lock);
+        }
     }
 
     /**

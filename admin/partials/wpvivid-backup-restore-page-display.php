@@ -1512,6 +1512,19 @@ function wpvivid_backuppage_add_page_restore()
             }
         }
 
+        var wpvivid_free_restore_token = '';
+
+        function wpvivid_restore_access_denied(xhr)
+        {
+            if (xhr.status !== 403) return false;
+            wpvivid_restoring = false;
+            wpvivid_restore_unlock();
+            jQuery('#wpvivid_restore_progress').hide();
+            jQuery('#wpvivid_restore_' + m_restore_type + 'btn').css({'pointer-events':'auto','opacity':'1'});
+            alert(<?php echo wp_json_encode(__('Restore authorization failed. Check the restore task before retrying.', 'wpvivid-backuprestore')); ?>);
+            return true;
+        }
+
         function wpvivid_init_restore()
         {
             var ajax_data = {
@@ -1527,6 +1540,7 @@ function wpvivid_backuppage_add_page_restore()
 
                     if (jsonarray.result === 'success')
                     {
+                        wpvivid_free_restore_token = jsonarray.restore_token;
                         wpvivid_do_restore();
                     }
                     else
@@ -1558,6 +1572,7 @@ function wpvivid_backuppage_add_page_restore()
         {
             var ajax_data = {
                 'action':'wpvivid_do_restore_2',
+                'restore_token':wpvivid_free_restore_token,
                 'wpvivid_restore':'1'
             };
             wpvivid_post_request(ajax_data, function(data)
@@ -1567,6 +1582,7 @@ function wpvivid_backuppage_add_page_restore()
                 }, 1000);
             }, function(XMLHttpRequest, textStatus, errorThrown)
             {
+                if (wpvivid_restore_access_denied(XMLHttpRequest)) return;
                 wpvivid_get_restore_progress();
             });
         }
@@ -1575,6 +1591,7 @@ function wpvivid_backuppage_add_page_restore()
         {
             var ajax_data = {
                 'action':'wpvivid_get_restore_progress_2',
+                'restore_token':wpvivid_free_restore_token,
                 'wpvivid_restore':'1'
             };
             wpvivid_post_request(ajax_data, function(data)
@@ -1624,6 +1641,7 @@ function wpvivid_backuppage_add_page_restore()
                 }
             }, function(XMLHttpRequest, textStatus, errorThrown)
             {
+                if (wpvivid_restore_access_denied(XMLHttpRequest)) return;
                 setTimeout(function(){
                     wpvivid_get_restore_progress();
                 }, 2000);
@@ -1634,6 +1652,7 @@ function wpvivid_backuppage_add_page_restore()
         {
             var ajax_data = {
                 'action':'wpvivid_finish_restore_2',
+                'restore_token':wpvivid_free_restore_token,
                 'wpvivid_restore':'1'
             };
             wpvivid_post_request(ajax_data, function(data)
@@ -1651,6 +1670,7 @@ function wpvivid_backuppage_add_page_restore()
                 //wpvivid_restoring = false;
             }, function(XMLHttpRequest, textStatus, errorThrown)
             {
+                if (wpvivid_restore_access_denied(XMLHttpRequest)) return;
                 wpvivid_restore_unlock();
                 alert("<?php esc_html_e('Restore completed successfully.', 'wpvivid-backuprestore'); ?>");
                 location.reload();
@@ -1672,6 +1692,7 @@ function wpvivid_backuppage_add_page_restore()
         {
             var ajax_data = {
                 'action':'wpvivid_restore_failed_2',
+                'restore_token':wpvivid_free_restore_token,
                 'wpvivid_restore':'1'
             };
 
@@ -1691,6 +1712,7 @@ function wpvivid_backuppage_add_page_restore()
 
             }, function(XMLHttpRequest, textStatus, errorThrown)
             {
+                if (wpvivid_restore_access_denied(XMLHttpRequest)) return;
                 jQuery('#wpvivid_restore_progress').hide();
                 //jQuery('#wpvivid_restore_log').hide();
                 //jQuery('#wpvivid_restore_box').hide();

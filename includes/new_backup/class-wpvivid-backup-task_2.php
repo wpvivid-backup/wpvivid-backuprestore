@@ -2275,6 +2275,7 @@ class WPvivid_Backup_Task_2
         {
             $this->task['jobs'][$this->current_job]['mysql_dump_files'][]=$name_file_name;
             $this->task['jobs'][$this->current_job]['mysql_file_index']++;
+            $this->task['status']['resume_count']=0;
             $this->update_task();
         }
     }

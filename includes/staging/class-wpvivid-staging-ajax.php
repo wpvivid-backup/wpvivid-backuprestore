@@ -194,7 +194,7 @@ class WPvivid_Staging_Ajax_Free
             }
             else
             {
-                if($task->check_timeout())
+                if($this->staging->check_staging_task_timeout($task_id))
                 {
                     if($task->get_status()=='ready')
                     {
@@ -304,7 +304,7 @@ class WPvivid_Staging_Ajax_Free
                 die();
             }
 
-            $ret = $this->staging->_delete_site($id);
+            $ret = $this->staging->_delete_site($id, false, false, true);
 
             $html = '';
             $list = get_option('wpvivid_staging_task_list', array());

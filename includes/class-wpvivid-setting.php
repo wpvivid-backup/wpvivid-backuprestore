@@ -561,6 +561,20 @@ class WPvivid_Setting
         return in_array($file, self::get_sqlite_object_cache_files(), true);
     }
 
+    public static function get_ca_bundle()
+    {
+        $paths = array(
+            ABSPATH . WPINC . '/certificates/ca-bundle.crt',
+            WPVIVID_PLUGIN_DIR . '/includes/resources/cacert.pem',
+        );
+        foreach ($paths as $path) {
+            if (is_file($path) && is_readable($path) && @filesize($path) > 0) {
+                return $path;
+            }
+        }
+        return false;
+    }
+
     public static function clean_task_list_cache()
     {
         wp_cache_delete('wpvivid_task_list', 'options');
