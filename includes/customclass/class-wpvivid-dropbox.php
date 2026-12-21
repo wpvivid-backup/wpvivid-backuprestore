@@ -409,6 +409,12 @@ class WPvivid_Dropbox extends WPvivid_Remote
                 }
                 else if($_GET['action'] === 'wpvivid_dropbox_finish_auth')
                 {
+                    // The provider redirects back to admin.php in the browser of the administrator
+                    // who started the flow. Any other visitor must not touch the pending state.
+                    if(!current_user_can('manage_options'))
+                    {
+                        return;
+                    }
                     $tmp_options = get_transient('dropbox_auth_id');
                     if($tmp_options === false)
                     {
